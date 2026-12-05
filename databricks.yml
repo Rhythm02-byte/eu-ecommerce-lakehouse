@@ -1,0 +1,52 @@
+# Databricks Asset Bundle: `databricks bundle deploy` uploads the code and creates the job.
+bundle:
+  name: eu-ecommerce-lakehouse
+
+variables:
+  storage_account:
+    description: Storage account name from the Bicep output
+  secret:
+    default: lakehouse/storage-key
+
+artifacts:
+  lakehouse:
+    type: whl
+    build: python -m build --wheel
+    path: .
+
+resources:
+  jobs:
+    lakehouse_pipeline:
+      name: eu-ecommerce-lakehouse
+      job_clusters:
+        - job_cluster_key: single
+          new_cluster:
+            spark_version: 15.4.x-scala2.12
+            node_type_id: Standard_DS3_v2
+            num_workers: 0
+            spark_conf:
+              spark.databricks.cluster.profile: singleNode
+              spark.master: local[*]
+            custom_tags:
+              ResourceClass: SingleNode
+      tasks:
+        - task_key: bronze_silver_gold
+          job_cluster_key: single
+          libraries:
+            - whl: ./dist/*.whl
+          spark_python_task:
+            python_file: ./src/lakehouse/run.py
+            parameters:
+              - --raw
+              - abfss://raw@${var.storage_account}.dfs.core.windows.net
+              - --base
+              - abfss://lake@${var.storage_account}.dfs.core.windows.net
+              - --account
+              - ${var.storage_account}
+              - --key-secret
+              - ${var.secret}
+
+targets:
+  dev:
+    default: true
+    mode: development

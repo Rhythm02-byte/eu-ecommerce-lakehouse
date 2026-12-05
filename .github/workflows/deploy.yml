@@ -1,0 +1,25 @@
+# Manual only, so nothing in Azure is created (or billed) by a normal push.
+# Needs repo secrets AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (OIDC federated credential).
+name: deploy-infra
+on:
+  workflow_dispatch:
+    inputs:
+      resource_group: { default: rg-euecom, required: true }
+      location: { default: germanywestcentral, required: true }
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - run: az group create -n "${{ inputs.resource_group }}" -l "${{ inputs.location }}"
+      - run: >
+          az deployment group create -g "${{ inputs.resource_group }}"
+          -f infra/main.bicep --query properties.outputs
