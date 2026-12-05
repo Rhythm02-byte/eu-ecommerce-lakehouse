@@ -6,5 +6,5 @@ __pycache__/
 spark-warehouse/
 metastore_db/
 derby.log
-data/
+/data/
 *.pbix
