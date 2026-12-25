@@ -93,7 +93,7 @@ The parser tests run anywhere. The Spark tests need Java 17; they are skipped wi
 - A budget alert only warns. It does not stop spending, so run the teardown script.
 
 ## Status and limits
-- Pipeline: tested on local Spark with Delta, on the full Eurostat files. **Not yet run on Databricks.**
-- Bicep compiles and `databricks.yml` matches the CLI's schema. **Neither has been deployed yet**, and `deploy_azure.sh` has never run.
+- Pipeline: run on Databricks Free Edition on 2026-12-25 with the full Eurostat files, in about 2 minutes. All 2,395 fact rows match the PostgreSQL project, and no quality rule was violated.
+- Azure: **not deployed yet**. Bicep compiles and the `azure` target resolves, but `deploy_azure.sh` has never run.
 - Power BI report: not built yet.
 - Every run is a full reload. That suits a dataset Eurostat republishes as a whole; it would not suit large daily increments.
