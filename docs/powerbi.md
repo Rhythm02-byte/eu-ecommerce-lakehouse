@@ -1,49 +1,71 @@
 # Power BI report on the gold tables
 
-## 1. Make the gold tables visible to SQL
-Run once in a Databricks notebook or the SQL editor (replace `<acct>`):
+The pipeline writes five tables to `<catalog>.euecom` (`workspace` on Free Edition, `dbw_euecom` on Azure):
+`gold_fact_observation`, `gold_dim_country`, `gold_dim_indicator`, `gold_kpi_germany_vs_eu`, `gold_dq_report`.
 
-```sql
-CREATE SCHEMA IF NOT EXISTS hive_metastore.euecom;
-CREATE TABLE IF NOT EXISTS hive_metastore.euecom.fact_indicator
-  USING DELTA LOCATION 'abfss://lake@<acct>.dfs.core.windows.net/gold/fact_indicator';
-CREATE TABLE IF NOT EXISTS hive_metastore.euecom.dim_geo
-  USING DELTA LOCATION 'abfss://lake@<acct>.dfs.core.windows.net/gold/dim_geo';
-CREATE TABLE IF NOT EXISTS hive_metastore.euecom.kpi_germany_vs_eu
-  USING DELTA LOCATION 'abfss://lake@<acct>.dfs.core.windows.net/gold/kpi_germany_vs_eu';
-```
+## 1. Connect
+Get the server hostname and HTTP path in Databricks: **SQL Warehouses → your warehouse → Connection details**.
 
-With Unity Catalog you need an external location for the `lake` container first; for this demo `hive_metastore` is simpler.
+- **Windows, Power BI Desktop:** Get data → *Azure Databricks* (Azure) or *Databricks* (Free Edition).
+  Sign in with Entra ID on Azure, or a personal access token on Free Edition. Choose **Import**, so the warehouse can stop after loading.
+- **Mac, Azure workspace:** in Catalog Explorer open the `euecom` schema → *Use with BI tools* →
+  *Publish to Power BI workspace*. Then build the report in the browser at app.powerbi.com. This needs a work or school account.
+- **Neither available:** build the same pages as a Databricks AI/BI dashboard, and say so in the README.
 
-## 2. Connect
-Power BI Desktop (Windows) → Get data → **Azure Databricks** → server hostname and HTTP path
-from the cluster's (or SQL warehouse's) *Connection details* tab → Import mode → pick the three tables.
-Model: `dim_geo[geo]` 1 → * `fact_indicator[geo]`.
+## 2. Model
+| From (one) | To (many) |
+|---|---|
+| `gold_dim_country[geo]` | `gold_fact_observation[geo]` |
+| `gold_dim_indicator[series_key]` | `gold_fact_observation[series_key]` |
 
-No Windows PC: open the gold tables in a Databricks SQL dashboard or Looker Studio instead, and say so in the README.
+`gold_dq_report` stays unconnected. `gold_kpi_germany_vs_eu` is not needed in the model; use it to check the measures.
 
 ## 3. Measures (DAX)
+The indicators have different units, so averaging across them means nothing. `Value` is therefore blank
+unless exactly one indicator is selected.
+
 ```DAX
-Avg value % = AVERAGE ( fact_indicator[value] )
-Germany % = CALCULATE ( [Avg value %], fact_indicator[geo] = "DE" )
-EU27 % = CALCULATE ( [Avg value %], fact_indicator[geo] = "EU27_2020" )
-Gap (pp) = [Germany %] - [EU27 %]
+Value =
+IF ( HASONEVALUE ( gold_dim_indicator[series_key] ), AVERAGE ( gold_fact_observation[value] ) )
+
+Germany = CALCULATE ( [Value], REMOVEFILTERS ( gold_dim_country ), gold_dim_country[geo] = "DE" )
+
+EU27 = CALCULATE ( [Value], REMOVEFILTERS ( gold_dim_country ), gold_dim_country[geo] = "EU27_2020" )
+
+Gap (pp) = IF ( NOT ISBLANK ( [Germany] ) && NOT ISBLANK ( [EU27] ), [Germany] - [EU27] )
+
 Germany rank =
-VAR yr = MAX ( fact_indicator[year] )
-VAR de = CALCULATE ( [Avg value %], fact_indicator[geo] = "DE", fact_indicator[year] = yr )
+VAR yr =
+    CALCULATE (
+        MAX ( gold_fact_observation[year] ),
+        REMOVEFILTERS ( gold_dim_country ),
+        gold_dim_country[geo] = "DE"
+    )
+VAR de = CALCULATE ( [Germany], gold_fact_observation[year] = yr )
 RETURN
-    COUNTROWS (
-        FILTER (
-            ALL ( dim_geo ),
-            NOT dim_geo[is_aggregate]
-                && CALCULATE ( [Avg value %], fact_indicator[year] = yr ) > de
-        )
-    ) + 1
+    IF (
+        NOT ISBLANK ( de ),
+        COUNTROWS (
+            FILTER (
+                CALCULATETABLE ( VALUES ( gold_dim_country[geo] ), REMOVEFILTERS ( gold_dim_country ), gold_dim_country[is_eu27] = TRUE () ),
+                CALCULATE ( [Value], gold_fact_observation[year] = yr ) > de
+            )
+        ) + 1
+    )
 ```
 
 ## 4. Pages
-1. **Germany vs EU27**: line chart of `Germany %` and `EU27 %` by year, slicer on `indic_is`; card with `Gap (pp)`.
-2. **Country ranking**: bar chart of `Avg value %` by `geo_name` for the latest year, aggregates filtered out.
-3. **Data quality**: table of the pipeline's quality report (paste from the job output) and the count of flagged values (`flag` not blank).
+Put a **single-select** slicer on `gold_dim_indicator[label]` on pages 1 and 2.
 
-Save screenshots to `docs/img/` for the README. The `.pbix` is git-ignored until you decide to commit it.
+1. **Germany vs EU-27**: line chart of `Germany` and `EU27` by year, card with `Gap (pp)`.
+2. **Country ranking**: bar chart of `Value` by `country`, filtered to one year and `is_eu27 = TRUE`; card with `Germany rank`.
+3. **Data quality**: table of `gold_dq_report`, and the count of rows with a `flag`.
+
+## 5. Check before publishing
+| Indicator | Year | Germany | EU-27 | Rank |
+|---|---|---|---|---|
+| Individuals who bought online in the last 12 months | 2025 | 81.38 | 73.56 | 7 |
+| Buying from any foreign seller | 2023 | 25.00 | 40.24 | 25 |
+| Enterprises with e-commerce sales | 2025 | 23.11 | 23.59 | 17 |
+
+Save screenshots to `docs/img/` for the README.

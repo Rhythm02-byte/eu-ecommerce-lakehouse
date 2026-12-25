@@ -1,5 +1,6 @@
 # Manual only, so nothing in Azure is created (or billed) by a normal push.
 # Needs repo secrets AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID (OIDC federated credential).
+# The identity needs Contributor plus Role Based Access Control Administrator on the subscription, because the template assigns a role.
 name: deploy-infra
 on:
   workflow_dispatch:

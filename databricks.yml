@@ -1,52 +1,85 @@
-# Databricks Asset Bundle: `databricks bundle deploy` uploads the code and creates the job.
+# Declarative Automation Bundle (formerly Asset Bundle). Serverless only, so no cluster is defined.
+#   free:  Databricks Free Edition, costs nothing
+#   azure: Azure Databricks, files and tables in this project's own ADLS Gen2 account
 bundle:
   name: eu-ecommerce-lakehouse
 
 variables:
+  catalog:
+    description: Unity Catalog catalog that holds the schema
+    default: workspace          # the default catalog in Free Edition
   storage_account:
-    description: Storage account name from the Bicep output
-  secret:
-    default: lakehouse/storage-key
+    description: Storage account name from the Bicep output (azure target only)
+    default: unset
 
 artifacts:
   lakehouse:
     type: whl
-    build: python -m build --wheel
+    build: uv build --wheel
     path: .
 
 resources:
+  schemas:
+    euecom:
+      catalog_name: ${var.catalog}
+      name: euecom
+      comment: Eurostat e-commerce lakehouse
+  volumes:
+    raw:
+      catalog_name: ${var.catalog}
+      schema_name: ${resources.schemas.euecom.name}
+      name: raw
+      comment: Eurostat .tsv files as downloaded
   jobs:
     lakehouse_pipeline:
       name: eu-ecommerce-lakehouse
-      job_clusters:
-        - job_cluster_key: single
-          new_cluster:
-            spark_version: 15.4.x-scala2.12
-            node_type_id: Standard_DS3_v2
-            num_workers: 0
-            spark_conf:
-              spark.databricks.cluster.profile: singleNode
-              spark.master: local[*]
-            custom_tags:
-              ResourceClass: SingleNode
+      max_concurrent_runs: 1
+      timeout_seconds: 1800     # stops a stuck run from using up quota or credit
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "4"
+            dependencies:
+              - ./dist/*.whl
       tasks:
         - task_key: bronze_silver_gold
-          job_cluster_key: single
-          libraries:
-            - whl: ./dist/*.whl
-          spark_python_task:
-            python_file: ./src/lakehouse/run.py
+          environment_key: default
+          python_wheel_task:
+            package_name: lakehouse
+            entry_point: lakehouse-run
             parameters:
               - --raw
-              - abfss://raw@${var.storage_account}.dfs.core.windows.net
+              - /Volumes/${var.catalog}/${resources.schemas.euecom.name}/${resources.volumes.raw.name}
               - --base
-              - abfss://lake@${var.storage_account}.dfs.core.windows.net
-              - --account
-              - ${var.storage_account}
-              - --key-secret
-              - ${var.secret}
+              - ${var.catalog}.${resources.schemas.euecom.name}
 
 targets:
-  dev:
+  free:
     default: true
-    mode: development
+  azure:
+    variables:
+      catalog: dbw_euecom       # Azure names the default catalog after the workspace
+    resources:
+      external_locations:
+        raw:
+          name: euecom_raw
+          url: abfss://raw@${var.storage_account}.dfs.core.windows.net/
+          credential_name: euecom
+          enable_file_events: false
+        lake:
+          name: euecom_lake
+          url: abfss://lake@${var.storage_account}.dfs.core.windows.net/
+          credential_name: euecom
+          enable_file_events: false
+      schemas:
+        euecom:
+          catalog_name: ${var.catalog}
+          name: euecom
+          storage_root: ${resources.external_locations.lake.url}
+      volumes:
+        raw:
+          catalog_name: ${var.catalog}
+          schema_name: ${resources.schemas.euecom.name}
+          name: raw
+          volume_type: EXTERNAL
+          storage_location: ${resources.external_locations.raw.url}
