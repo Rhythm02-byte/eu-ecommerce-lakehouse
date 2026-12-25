@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Upload the Eurostat files used by the pipeline to the 'raw' container.
-# Usage: scripts/upload_raw.sh <storage-account> [source-dir]
+# Upload the Eurostat files to the 'raw' volume (on Azure the volume is the ADLS 'raw' container).
+# Usage: scripts/upload_raw.sh [catalog] [source-dir]     catalog: workspace (Free Edition) or dbw_euecom (Azure)
 set -euo pipefail
-ACCT="$1"; SRC="${2:-../eu-ecommerce-market/data/raw}"
-for f in isoc_ec_ib20.tsv isoc_ec_esels.tsv codelist_GEO.tsv; do
-  az storage blob upload --auth-mode login --account-name "$ACCT" \
-    -c raw -f "$SRC/$f" -n "$f" --overwrite
+cd "$(dirname "$0")/.."
+CATALOG="${1:-workspace}"; SRC="${2:-../eu-ecommerce-market/data/raw}"
+for f in isoc_ec_esels isoc_ec_evals isoc_ec_ib20 isoc_ec_ibos isoc_ec_ibuy codelist_GEO; do
+  databricks fs cp --overwrite "$SRC/$f.tsv" "dbfs:/Volumes/$CATALOG/euecom/raw/$f.tsv"
 done

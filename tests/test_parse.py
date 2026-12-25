@@ -8,6 +8,7 @@ from lakehouse.parse import parse_cell, parse_header, parse_line
     ("16.51 u", (16.51, "u")),
     (": ", (None, None)),
     (": u", (None, "u")),
+    (": @C", (None, "@C")),
     ("0", (0.0, None)),
 ])
 def test_parse_cell(cell, expected):

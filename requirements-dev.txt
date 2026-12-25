@@ -1,2 +1,3 @@
 -r requirements.txt
 pytest>=8
+delta-spark==3.2.1

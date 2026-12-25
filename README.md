@@ -6,73 +6,94 @@ in **Bicep** and deployed from **GitHub Actions**. It is the cloud version of
 [`eu-ecommerce-market`](https://github.com/Rhythm02-byte/eu-ecommerce-market), which does the same analysis on PostgreSQL.
 
 ```
-Eurostat .tsv ──► ADLS raw ──► bronze (raw lines, Delta)
-                                  │  parse ':' as NULL, split status flags, one row per year
-                                  ▼
-                               silver (typed, tested) ── 4 data quality rules (3 block the run)
-                                  ▼
-                               gold: fact_indicator · dim_geo · kpi_germany_vs_eu ──► Power BI
+Eurostat .tsv ──► raw volume ──► bronze (raw lines, Delta)
+                                    │  parse ':' as NULL, split status flags, one row per year
+                                    ▼
+                                 silver (typed) ── 5 data quality rules (4 stop the run)
+                                    ▼
+                                 gold: fact_observation · dim_country · dim_indicator
+                                       kpi_germany_vs_eu · dq_report ──► Power BI
 ```
+
+The gold layer has the same nine indicators as the PostgreSQL project. A test checks that all 2,395 fact rows
+(value, flag and source dataset) are identical in both.
+
+## Two targets, one codebase
+| Target | Runs on | Storage | Cost |
+|---|---|---|---|
+| `free` (default) | Databricks Free Edition | Managed volume and tables | none |
+| `azure` | Azure Databricks | This project's own ADLS Gen2 account, read through a managed identity | see "Cost" |
+
+Both use serverless compute and Unity Catalog. New Azure Databricks workspaces no longer include the Hive metastore, and
+student and trial subscriptions often don't have the CPU quota for a normal cluster.
 
 ## Datasets
 | File | Content |
 |---|---|
-| `isoc_ec_ib20` | Internet purchases by individuals, 2020–2025 (incl. cross-border) |
-| `isoc_ec_esels` | Enterprises selling online, 2010–2025 |
+| `isoc_ec_esels` | Enterprises selling online |
+| `isoc_ec_evals` | E-commerce share of enterprise turnover |
+| `isoc_ec_ibuy`, `isoc_ec_ib20` | Individuals buying online, before and from 2020 |
+| `isoc_ec_ibos` | Where online shoppers buy from (national, EU, non-EU sellers) |
 | `codelist_GEO` | Country names |
 
-Source: Eurostat (see `manifest.json` in `eu-ecommerce-market/data/raw`).
+Source: Eurostat, accessed 2026-11-02 (see `manifest.json` in `eu-ecommerce-market/data/raw`).
+`tests/data/eurostat` holds an extract of these files: the lines behind the nine indicators plus a sample of other lines.
 
 ## Layout
 | Path | What it does |
 |---|---|
-| `src/lakehouse/parse.py` | Pure-Python cell/row parsing rules (`"6.93 b"` → `6.93`, flag `b`) |
+| `src/lakehouse/series.py` | The nine indicators and their Eurostat codes |
 | `src/lakehouse/pipeline.py` | PySpark bronze, silver, quality checks, gold |
+| `src/lakehouse/parse.py` | The parsing rules in plain Python, used to cross-check the Spark version |
 | `src/lakehouse/run.py` | Databricks job entry point |
-| `infra/main.bicep` | Storage account (HNS on) + Databricks workspace |
-| `databricks.yml` | Asset Bundle: single-node job cluster running the pipeline |
-| `.github/workflows/ci.yml` | Tests (with Spark + Java) and Bicep build on every push |
-| `.github/workflows/deploy.yml` | Manual infrastructure deployment (OIDC, no stored passwords) |
-| `scripts/upload_raw.sh`, `scripts/teardown.sh` | Upload source files; delete everything |
-| `docs/powerbi.md` | Connecting Power BI, DAX measures, report pages |
+| `databricks.yml` | Bundle: schema, volume and serverless job for both targets |
+| `infra/main.bicep` | Storage account, Databricks workspace, managed identity and its role |
+| `scripts/` | `deploy_azure.sh`, `upload_raw.sh`, `teardown.sh`, `make_fixture.py` |
+| `.github/workflows/` | `ci.yml`: tests and Bicep build on every push. `deploy.yml`: manual infrastructure deployment (OIDC) |
+| `docs/powerbi.md` | Connecting Power BI, model, DAX measures, report pages |
 
 ## Data quality rules
-| Rule | Blocks the run |
+Results are saved to `gold_dq_report` on every run, including failed ones.
+
+| Rule | Stops the run |
 |---|---|
 | `geo` and `year` never empty | yes |
 | percentage units (`PC_*`) between 0 and 100 | yes |
-| no duplicate keys | yes |
-| countries with no values at all | warning only |
+| every cell is a number, a known status flag, or `:` | yes |
+| no duplicate keys (in silver, and again in the fact table) | yes |
+| countries with no values at all | no, warning only |
 
 ## Tests
 ```bash
-pip install -r requirements-dev.txt
-pytest -v
+uv venv --python 3.11 && uv pip install -r requirements-dev.txt
+.venv/bin/pytest -v
 ```
 The parser tests run anywhere. The Spark tests need Java 17; they are skipped without it and run in CI.
-One Spark test checks that the Spark silver step and the pure-Python parser give identical rows.
+`RAW_DIR=../eu-ecommerce-market/data/raw .venv/bin/pytest -k "matches or cover or saved"` runs the same checks on the full Eurostat files.
 
-## Deploy (costs money: read "Cost" first)
-1. `az login`, then create a **budget alert** on the subscription (Cost Management → Budgets).
-2. `az group create -n rg-euecom -l germanywestcentral`
-   `az deployment group create -g rg-euecom -f infra/main.bicep` (or run the *deploy-infra* workflow).
-3. `scripts/upload_raw.sh <storageAccount>`
-4. Put the storage key in a Databricks secret: `databricks secrets create-scope lakehouse`,
-   then `databricks secrets put-secret lakehouse storage-key`.
-5. `pip install build && databricks bundle deploy --var storage_account=<storageAccount>`,
-   then `databricks bundle run lakehouse_pipeline`.
-6. Build the report: [`docs/powerbi.md`](docs/powerbi.md).
-7. `scripts/teardown.sh` when the screenshots are done.
+## Run it for free
+1. Sign up for [Databricks Free Edition](https://www.databricks.com/learn/free-edition) and install the
+   [Databricks CLI](https://docs.databricks.com/dev-tools/cli/install.html).
+2. `databricks auth login --host <workspace URL>`
+3. `databricks bundle deploy`
+4. `scripts/upload_raw.sh`
+5. `databricks bundle run lakehouse_pipeline`
+
+## Run it on Azure
+1. `az login`, then create a **budget alert** (Cost Management → Budgets).
+2. `scripts/deploy_azure.sh` creates the resources, uploads the data and runs the job once.
+   You need permission to assign roles in the subscription (Owner, or Role Based Access Control Administrator).
+3. Build the report: [`docs/powerbi.md`](docs/powerbi.md).
+4. `scripts/teardown.sh` when the screenshots are done.
 
 ## Cost
-- The storage account costs cents for this data size. The Databricks job cluster (one `Standard_DS3_v2`, single node)
-  is the main cost and only runs while the job runs.
-- Use Databricks Free Edition for development (no Azure needed), and Azure only for the final deployed run.
-- Teardown deletes the resource group and the Databricks managed resource group.
+- Storage costs cents for this data size. Serverless compute is billed only while the job or the SQL warehouse runs;
+  the warehouse stops by itself after its idle time.
+- The job has a 30-minute timeout, so a stuck run can't keep billing.
+- A budget alert only warns. It does not stop spending, so run the teardown script.
 
 ## Status and limits
-- Parser and data quality logic: tested locally (9 tests).
-- Spark pipeline: tested in CI only; **not yet run on Azure Databricks**.
-- Bicep and bundle files: **not yet deployed**; the cluster's `spark_version` and node type may need updating to what your region offers.
-- Storage access uses an account key from a Databricks secret, which is simple for a demo. A production setup would use Unity Catalog with a managed identity.
-- Power BI report: not built yet (needs Windows for Desktop).
+- Pipeline: tested on local Spark with Delta, on the full Eurostat files. **Not yet run on Databricks.**
+- Bicep compiles and `databricks.yml` matches the CLI's schema. **Neither has been deployed yet**, and `deploy_azure.sh` has never run.
+- Power BI report: not built yet.
+- Every run is a full reload. That suits a dataset Eurostat republishes as a whole; it would not suit large daily increments.
