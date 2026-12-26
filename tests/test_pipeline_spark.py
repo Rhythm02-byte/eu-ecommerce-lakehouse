@@ -2,13 +2,29 @@
 import csv
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("pyspark")
-if shutil.which("java") is None:
+
+
+def java_works():
+    """macOS ships a placeholder `java` that only prints an install hint, so run it."""
+    home = os.environ.get("JAVA_HOME")
+    java = str(Path(home, "bin", "java")) if home else shutil.which("java")
+    if java is None:
+        return False
+    try:
+        return subprocess.run([java, "-version"], capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+# In CI a missing Java must fail the run, not skip these tests unnoticed.
+if not os.environ.get("CI") and not java_works():
     pytest.skip("Java not installed", allow_module_level=True)
 
 from delta import configure_spark_with_delta_pip  # noqa: E402
